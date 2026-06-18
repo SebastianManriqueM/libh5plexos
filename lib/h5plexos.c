@@ -1,12 +1,39 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 
 #include <zip.h>
 
 #include "plexostables.h"
 #include "parsexml.h"
 #include "makehdf5.h"
+
+static zip_uint64_t read_zip_file_chunked(zip_file_t* bin, void* buffer, zip_uint64_t size) {
+
+    const zip_uint64_t chunk_size = 64ULL * 1024ULL * 1024ULL;
+    zip_uint64_t total_read = 0;
+    unsigned char* out = buffer;
+
+    while (total_read < size) {
+        zip_uint64_t remaining = size - total_read;
+        zip_uint64_t request = remaining < chunk_size ? remaining : chunk_size;
+        zip_int64_t n = zip_fread(bin, out + total_read, request);
+
+        if (n < 0) {
+            return total_read;
+        }
+
+        if (n == 0) {
+            break;
+        }
+
+        total_read += (zip_uint64_t)n;
+    }
+
+    return total_read;
+
+}
 
 void h5plexos(const char* infile, const char* outfile) {
 
@@ -65,12 +92,19 @@ void h5plexos(const char* infile, const char* outfile) {
             zip_stat_index(archive, bin_idx, 0, &stat);
             printf("%s\t%lu bytes\n", fname, stat.size);
             data.values[i] = malloc(stat.size);
-            zip_int64_t n = zip_fread(bin, data.values[i], stat.size);
+            if (data.values[i] == NULL) {
+                fprintf(stderr, "Error: malloc(%lu) failed for %s\n", stat.size, fname);
+                exit(EXIT_FAILURE);
+            }
+
+            zip_uint64_t n = read_zip_file_chunked(bin, data.values[i], stat.size);
 
             if (n < stat.size) {
                 fprintf(stderr, "Only read %ld bytes from %lu byte file\n", n, stat.size);
                 exit(EXIT_FAILURE);
             }
+
+            zip_fclose(bin);
 
         }
 
